@@ -21,6 +21,8 @@ window.APP_CONFIG = {
   teachers: ["vivienleung20@gmail.com"],
   // 3. 只准學校電郵登入，例如 "school.edu.hk"；留空 = 任何 Google 帳戶都可以登入
   allowedDomain: "qmss.edu.hk",
+  // 3b. true = 學校電郵都要老師在「學生名單」批准後先可以用；false = 全部學校電郵都可以用
+  requireApproval: true,
   // 4. 網站名稱
   siteName: "生物 MC 操練"
 };
@@ -613,7 +615,7 @@ function overall(prog){
 
 /* ---------- routing ---------- */
 const STUDENT_VIEWS = [["home","主頁"],["practice","課題練習"],["papers","年份試卷"],["wrongbook","錯題簿"],["stats","我的表現"]];
-const TEACHER_VIEWS = [["t-students","學生數據"],["t-bank","題庫管理"],["t-import","匯入題目"]];
+const TEACHER_VIEWS = [["t-students","學生數據"],["t-allow","學生名單"],["t-bank","題庫管理"],["t-import","匯入題目"]];
 function view(){ const h = location.hash.replace("#",""); const all = [...STUDENT_VIEWS, ...TEACHER_VIEWS].map(v=>v[0]).concat(["quiz","results"]); return all.includes(h) ? h : "home"; }
 function go(v){ if (location.hash === "#" + v) render(); else location.hash = v; window.scrollTo(0,0); }
 window.addEventListener("hashchange", () => { render(); window.scrollTo(0,0); });
@@ -635,11 +637,12 @@ function render(){
   const app = $("#app");
   renderWho();
   if (S.noDb){ app.innerHTML = noDbView(); return; }
+  if (S.authState === "pending"){ app.innerHTML = pendingView(); $("#nav").innerHTML = ""; return; }
   if (S.authState !== "in"){ app.innerHTML = loginView(); $("#nav").innerHTML = ""; return; }
   if (!S.bankLoaded){ app.innerHTML = S.bankError ? `<div class="card empty">${esc(S.bankError)}</div>` : `<div class="card empty">正在載入題庫…</div>`; return; }
   const v = view();
   if (v.startsWith("t-") && !S.teacher){ location.hash = "home"; return; }
-  const views = {home:homeView, practice:practiceView, papers:papersView, wrongbook:wrongView, stats:statsView, quiz:quizView, results:resultsView, "t-students":studentsView, "t-bank":bankView, "t-import":importView};
+  const views = {home:homeView, practice:practiceView, papers:papersView, wrongbook:wrongView, stats:statsView, quiz:quizView, results:resultsView, "t-students":studentsView, "t-allow":allowView, "t-bank":bankView, "t-import":importView};
   app.innerHTML = `<div id="banner">${bannerHtml()}</div>` + views[v]();
   if (v === "quiz") afterQuizRender();
   fillImages();
@@ -648,6 +651,12 @@ function noDbView(){
   return `<div class="card"><h2>網站未完成設定</h2><p>請老師在 <code>index.html</code> 最上方的設定區填上 Firebase 設定（見設定指南第 4 步）。</p></div>`;
 }
 const G_ICON = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.7 13.2l7.8 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4 7.1-10 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.8l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.8 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`;
+function pendingView(){
+  return `<div class="login card"><span class="brand" style="font-size:1.4rem"><span class="dot"></span>${esc(CFG.siteName || "生物 MC 操練")}</span>
+    <h2 style="margin:0">等待老師批准</h2>
+    <p class="muted" style="margin:0">你的帳戶 <strong>${esc(S.pendingEmail || "")}</strong> 未在老師的學生名單內。已通知老師，老師批准後這一頁會自動進入平台，不用重新登入。</p>
+    <button class="btn ghost" data-act="logout">登出／轉用另一個帳戶</button></div>`;
+}
 function loginView(){
   if (S.authState === "loading") return `<div class="card empty">載入中…</div>`;
   return `<div class="login card"><span class="brand" style="font-size:1.4rem"><span class="dot"></span>${esc(CFG.siteName || "生物 MC 操練")}</span>
@@ -1039,6 +1048,63 @@ document.addEventListener("change", e => {
   const box = $("#qpaper"); if (box) box.classList.toggle("inking", INK.finger);
 });
 
+/* ---------- teacher: allowlist ---------- */
+let allowUnsubs = null;
+function subscribeAllow(){
+  if (allowUnsubs || !S.db) return;
+  allowUnsubs = [
+    S.db.collection("allow").onSnapshot(snap => { S.allow = snap.docs.map(d => ({email:d.id, ...d.data()})); S.allowLoaded = true; if (view() === "t-allow") render(); }, err => { S.allowLoaded = true; S.allowErr = "未能讀取學生名單（" + (err && err.code) + "）。請確認已發布新的 firestore.rules。"; if (view() === "t-allow") render(); }),
+    S.db.collection("requests").onSnapshot(snap => { S.requests = snap.docs.map(d => ({email:d.id, ...d.data()})); if (view() === "t-allow") render(); }, () => {})
+  ];
+}
+function domainOk(e){ return !CFG.allowedDomain || e.endsWith("@" + CFG.allowedDomain.toLowerCase()); }
+function allowView(){
+  subscribeAllow(); subscribeStudents();
+  if (!S.allowLoaded) return `<div class="card empty">正在載入學生名單…</div>`;
+  const allow = (S.allow || []).slice().sort((a,b) => a.email.localeCompare(b.email));
+  const okSet = new Set(allow.map(a => a.email));
+  const wait = new Map();
+  (S.requests || []).forEach(r => { if (!okSet.has(r.email)) wait.set(r.email, {email:r.email, name:r.name || "", why:"申請登入"}); });
+  (S.students || []).forEach(st => { const e = String(st.profile && st.profile.email || "").toLowerCase(); if (e && domainOk(e) && !okSet.has(e) && !wait.has(e) && !(CFG.teachers || []).map(x => x.toLowerCase()).includes(e)) wait.set(e, {email:e, name:stuName(st), why:"以前登入過"}); });
+  const waits = [...wait.values()];
+  const f = (S.allowFilter || "").toLowerCase();
+  const shown = f ? allow.filter(a => (a.email + " " + (a.name||"")).toLowerCase().includes(f)) : allow;
+  return `${S.allowErr ? `<div class="banner bad">${esc(S.allowErr)}</div>` : ""}
+  <section class="card"><h2>等待批准 <span class="num">${waits.length}</span></h2>
+    ${waits.length ? `<div class="tscroll"><table class="t small"><thead><tr><th>電郵</th><th>名稱</th><th>來源</th><th></th></tr></thead><tbody>
+      ${waits.map(w => `<tr><td>${esc(w.email)}</td><td>${esc(w.name)}</td><td class="muted">${w.why}</td><td style="white-space:nowrap"><button class="btn sm pri" data-act="allow-add" data-email="${esc(w.email)}" data-name="${esc(w.name)}">批准</button> <button class="btn sm ghost" data-act="allow-reject" data-email="${esc(w.email)}">拒絕</button></td></tr>`).join("")}
+    </tbody></table></div>
+    <div style="margin-top:10px"><button class="btn" data-act="allow-all">全部批准（${waits.length} 人）</button></div>` : `<p class="muted">暫時沒有人等待批准。學校電郵登入後未在名單內，就會出現在這裏。</p>`}
+  </section>
+  <section class="card grid" style="gap:10px"><h2>加入學生</h2>
+    <p class="small muted" style="margin:0">把學生電郵貼在下面，一行一個，或者用逗號分隔（可以直接由 Excel 複製一整欄）。只接受 @${esc(CFG.allowedDomain || "")} 電郵。</p>
+    <textarea id="allow-text" rows="5" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px" placeholder="s12345@${esc(CFG.allowedDomain || "school.edu.hk")}"></textarea>
+    <div class="row"><button class="btn pri" data-act="allow-paste">加入名單</button><span class="small muted" id="allow-status">${esc(S.allowMsg || "")}</span></div>
+  </section>
+  <section class="card"><div class="row between"><h2>已批准 <span class="num">${allow.length}</span></h2>
+    <input id="allow-filter" placeholder="搜尋電郵／名稱" value="${esc(S.allowFilter || "")}" style="font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px"></div>
+    ${shown.length ? `<div class="tscroll"><table class="t small"><thead><tr><th>電郵</th><th>名稱</th><th>批准日期</th><th></th></tr></thead><tbody>
+      ${shown.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(a.name || "")}</td><td class="muted">${a.at ? fmtDate(a.at) : ""}</td><td><button class="btn sm ghost" data-act="allow-del" data-email="${esc(a.email)}">移除</button></td></tr>`).join("")}
+    </tbody></table></div>` : `<p class="muted">${allow.length ? "找不到相符的學生。" : "名單暫時是空的。"}</p>`}
+  </section>`;
+}
+async function allowAdd(list){
+  const batch = S.db.batch(); let n = 0;
+  list.forEach(({email, name}) => { batch.set(S.db.doc("allow/" + email), {name:name || "", at:Date.now()}, {merge:true}); batch.delete(S.db.doc("requests/" + email)); n++; });
+  if (n) await batch.commit();
+  return n;
+}
+async function allowPaste(){
+  const raw = ($("#allow-text").value || "").toLowerCase().split(/[\s,;，；、]+/).map(x => x.trim()).filter(Boolean);
+  const good = [...new Set(raw.filter(e => /^[^@\s]+@[^@\s]+$/.test(e) && domainOk(e)))];
+  const bad = raw.filter(e => !good.includes(e));
+  try {
+    for (let i = 0; i < good.length; i += 200) await allowAdd(good.slice(i, i+200).map(email => ({email})));
+    S.allowMsg = `已加入 ${good.length} 人。` + (bad.length ? `略過 ${bad.length} 項（不是 @${CFG.allowedDomain} 電郵）：${bad.slice(0,5).join("、")}${bad.length>5?"…":""}` : "");
+  } catch(e){ S.allowMsg = "加入失敗：" + (e && (e.code || e.message) || e); }
+  render();
+}
+
 /* ---------- teacher: students ---------- */
 let studentsUnsub = null;
 function subscribeStudents(){
@@ -1047,7 +1113,7 @@ function subscribeStudents(){
     S.students = snap.docs.map(d => ({id:d.id, ...normProg(d.data())}));
     S.studentsLoaded = true;
     const ids = S.students.map(s => s.id).filter(id => !(id in S.names));
-    if (view() === "t-students" && !$("#modal").innerHTML) render();
+    if ((view() === "t-students" || view() === "t-allow") && !$("#modal").innerHTML) render();
   }, () => { S.studentsLoaded = true; });
 }
 const stuName = s => (s.profile && (s.profile.name || s.profile.gname || s.profile.email)) || "（未有名稱）";
@@ -1217,7 +1283,7 @@ function importView(){
     <div style="margin-top:12px"><button class="btn sm" data-act="template">下載 Excel 範本</button></div>
   </section>
   <section class="card grid" style="gap:14px">
-    <label class="field"><span>1. 題庫檔案：Claude 由 Word 轉換的 .json，或者 Excel／CSV</span><input type="file" id="imp-xls" accept=".json,.xlsx,.xls,.csv"></label>
+    <label class="field"><span>1. 題庫檔案：Claude 由 Word 轉換的 .json，或者 Excel／CSV（可以一次揀多個檔：按住 Ctrl 逐個揀，或者 Ctrl+A 揀晒）</span><input type="file" id="imp-xls" accept=".json,.xlsx,.xls,.csv" multiple></label>
     <label class="field"><span>2. 題目圖片（只適用於 Excel；.json 已包含圖片）</span><input type="file" id="imp-img" accept="image/*" multiple></label>
     
     <label class="row small"><input type="checkbox" id="imp-replace" style="accent-color:var(--accent)"> 取代整個題庫（不勾選 = 新增及更新）</label>
@@ -1234,47 +1300,53 @@ function importPreview(I){
       <div class="tile"><div class="k">有問題</div><div class="v" style="color:${I.errors.length?"var(--bad)":"inherit"}">${I.errors.length}</div></div></div>
     ${I.errors.length ? `<div class="banner bad"><strong>以下行數會略過：</strong><br>${I.errors.slice(0,30).map(esc).join("<br>")}${I.errors.length>30?"<br>…":""}</div>` : ""}
     ${I.warnings.length ? `<div class="banner warn" style="margin-top:8px">${I.warnings.slice(0,20).map(esc).join("<br>")}</div>` : ""}
+    ${I.files && I.files.length > 1 ? `<p class="small muted">檔案（${I.files.length} 個）：${I.files.map(esc).join("、")}</p>` : ""}
     <p class="small muted">課題：${I.topics.map(esc).join("、")}</p>
     <div class="row"><button class="btn pri" data-act="do-import" ${I.rows.length && !S.busy ? "" : "disabled"}>確認匯入 ${I.rows.length} 題</button><span class="muted small" id="imp-status">${esc(S.busy)}</span></div></section>`;
 }
 function normHead(h){ return String(h).toLowerCase().replace(/[\s_\-()（）]/g, ""); }
 async function parseImport(){
-  const f = $("#imp-xls").files[0];
-  if (!f){ S.imp = {rows:[], errors:["請先選擇題庫檔案。"], warnings:[], topics:[], newCount:0, updCount:0}; render(); return; }
-  const isJson = /\.json$/i.test(f.name);
-  if (!isJson && typeof XLSX === "undefined"){ S.imp = {rows:[], errors:["讀取 Excel 的程式未能載入，請重新整理頁面。"], warnings:[], topics:[], newCount:0, updCount:0}; render(); return; }
+  const files = [...$("#imp-xls").files];
+  if (!files.length){ S.imp = {rows:[], errors:["請先選擇題庫檔案。"], warnings:[], topics:[], newCount:0, updCount:0}; render(); return; }
+  if (files.some(f => !/\.json$/i.test(f.name)) && typeof XLSX === "undefined"){ S.imp = {rows:[], errors:["讀取 Excel 的程式未能載入，請重新整理頁面。"], warnings:[], topics:[], newCount:0, updCount:0}; render(); return; }
   const imgFiles = {}; [...$("#imp-img").files].forEach(x => imgFiles[x.name.toLowerCase()] = x);
   const replace = $("#imp-replace").checked;
-  let recs;
-  if (isJson){
-    const j = JSON.parse(await f.text());
-    const arr = Array.isArray(j) ? j : (j.questions || []);
-    const str = v => String(v ?? "").trim();
-    recs = arr.map(o => { const op = Array.isArray(o.opts) ? o.opts : [o.A, o.B, o.C, o.D];
-      return {rate:(o.rate ?? ""), zh:o.zh || null, topicZh:str(o.topicZh), txt:str(o.txt), dupOf:str(o.dupOf), id:str(o.id), src:str(o.src ?? o.source), yr:str(o.yr ?? o.year), qn:str(o.qn), topic:str(o.topic), sub:str(o.sub ?? o.subtopic), stem:String(o.stem ?? o.question ?? "").replace(/^\s+|\s+$/g, ""),
-        A:str(op[0]), B:str(op[1]), C:str(op[2]), D:str(op[3]), ans:str(o.ans ?? o.answer), exp:str(o.exp ?? o.explanation), out:o.out ? "out" : "", img:o.image ? "embedded" : "", _data:o.image || ""}; });
-  } else {
-    const wb = XLSX.read(await f.arrayBuffer(), {type:"array"});
-    const ws = wb.Sheets[wb.SheetNames[0]];
-    const raw = XLSX.utils.sheet_to_json(ws, {defval:"", raw:false});
-    recs = raw.map(r => { const m = {}; Object.keys(r).forEach(k => { const nk = normHead(k); for (const [key, al] of Object.entries(COLS)) if (al.includes(nk) && !(key in m)) m[key] = String(r[k] ?? "").trim(); }); return m; });
+  const multi = files.length > 1;
+  const all = [];
+  for (const f of files){
+    const isJson = /\.json$/i.test(f.name);
+    let recs;
+    if (isJson){
+      const j = JSON.parse(await f.text());
+      const arr = Array.isArray(j) ? j : (j.questions || []);
+      const str = v => String(v ?? "").trim();
+      recs = arr.map(o => { const op = Array.isArray(o.opts) ? o.opts : [o.A, o.B, o.C, o.D];
+        return {rate:(o.rate ?? ""), zh:o.zh || null, topicZh:str(o.topicZh), txt:str(o.txt), dupOf:str(o.dupOf), id:str(o.id), src:str(o.src ?? o.source), yr:str(o.yr ?? o.year), qn:str(o.qn), topic:str(o.topic), sub:str(o.sub ?? o.subtopic), stem:String(o.stem ?? o.question ?? "").replace(/^\s+|\s+$/g, ""),
+          A:str(op[0]), B:str(op[1]), C:str(op[2]), D:str(op[3]), ans:str(o.ans ?? o.answer), exp:str(o.exp ?? o.explanation), out:o.out ? "out" : "", img:o.image ? "embedded" : "", _data:o.image || ""}; });
+    } else {
+      const wb = XLSX.read(await f.arrayBuffer(), {type:"array"});
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const raw = XLSX.utils.sheet_to_json(ws, {defval:"", raw:false});
+      recs = raw.map(r => { const m = {}; Object.keys(r).forEach(k => { const nk = normHead(k); for (const [key, al] of Object.entries(COLS)) if (al.includes(nk) && !(key in m)) m[key] = String(r[k] ?? "").trim(); }); return m; });
+    }
+    recs.forEach((m, i) => all.push({m, n: isJson ? i + 1 : i + 2, fname: f.name}));
   }
   const rows = [], errors = [], warnings = [], seen = new Set(), topics = [];
   const autoN = {};
-  recs.forEach((m, i) => {
-    const line = isJson ? i + 1 : i + 2;
+  all.forEach(({m, n, fname}) => {
+    const line = multi ? `${fname} 第 ${n}` : `第 ${n}`;
     if (!Object.values(m).some(Boolean)) return;
     const ans = (m.ans || "").toUpperCase().replace(/[^A-D]/g, "").charAt(0);
-    if (!m.topic){ errors.push(`第 ${line} 行：未有課題`); return; }
-    if (!ans){ errors.push(`第 ${line} 行：答案「${m.ans||""}」不是 A–D`); return; }
-    if (!m.stem && !m.img && !(m.zh && (m.zh.stem || m.zh.image))){ errors.push(`第 ${line} 行：未有題目文字或圖片`); return; }
+    if (!m.topic){ errors.push(`${line} 行：未有課題`); return; }
+    if (!ans){ errors.push(`${line} 行：答案「${m.ans||""}」不是 A–D`); return; }
+    if (!m.stem && !m.img && !(m.zh && (m.zh.stem || m.zh.image))){ errors.push(`${line} 行：未有題目文字或圖片`); return; }
     let id = m.id;
     if (!id){
       if (m.src && m.yr && m.qn) id = `${m.src}${m.yr}-Q${m.qn}`;
-      else { const base = (m.src || "Q") + "-" + hash(m.topic).slice(0,4); autoN[base] = (autoN[base]||0) + 1; id = base + "-" + hash(m.stem + m.img + line).slice(0,5); }
+      else { const base = (m.src || "Q") + "-" + hash(m.topic).slice(0,4); autoN[base] = (autoN[base]||0) + 1; id = base + "-" + hash(m.stem + m.img + (multi ? fname + n : n)).slice(0,5); }
     }
     id = id.replace(/\s+/g, "");
-    if (seen.has(id)){ errors.push(`第 ${line} 行：題目編號 ${id} 重複`); return; }
+    if (seen.has(id)){ errors.push(`${line} 行：題目編號 ${id} 重複`); return; }
     seen.add(id);
     const q = {id, src:m.src||"", yr:m.yr||"", qn:m.qn||"", topic:m.topic, sub:m.sub||"", stem:m.stem||"", opts:[m.A||"",m.B||"",m.C||"",m.D||""], ans, exp:m.exp||"", out:/out|刪|不考|^y(es)?$|^是$|^1$|✓/i.test(m.out||""), img:"", imgName:m.img||""};
     if (m.rate !== undefined && m.rate !== "") q.rate = Number(m.rate); if (m.txt) q.txt = m.txt; if (m.dupOf) q.dupOf = m.dupOf; if (m.topicZh) q.topicZh = m.topicZh;
@@ -1285,13 +1357,13 @@ async function parseImport(){
       const old = S.byId[id];
       if (file) q._file = file;
       else if (old && old.img && old.imgName && old.imgName.toLowerCase() === m.img.toLowerCase()) q.img = old.img;
-      else { warnings.push(`第 ${line} 行：找不到圖片 ${m.img}，該題暫時沒有圖。`); if (!m.stem){ errors.push(`第 ${line} 行：只有圖片但未上載該圖片`); seen.delete(id); return; } }
+      else { warnings.push(`${line} 行：找不到圖片 ${m.img}，該題暫時沒有圖。`); if (!m.stem){ errors.push(`${line} 行：只有圖片但未上載該圖片`); seen.delete(id); return; } }
     }
     if (!topics.includes(q.topic)) topics.push(q.topic);
     rows.push(q);
   });
   const newCount = rows.filter(q => !S.byId[q.id]).length;
-  S.imp = {rows, errors, warnings, topics, replace, newCount, updCount: rows.length - newCount};
+  S.imp = {rows, errors, warnings, topics, replace, newCount, updCount: rows.length - newCount, files: files.map(f => f.name)};
   render();
 }
 async function doImport(){
@@ -1373,6 +1445,11 @@ document.addEventListener("click", e => {
     "copy-students": () => { const rows = [["班別","學號","姓名","已做","總題數","準確率%","錯題","最後練習"]].concat(S.students.map(s => { const o = overall(s); return [s.profile.cls||"", s.profile.no||"", stuName(s), o.tried, o.total, o.a?pct(o.c,o.a):"", o.wrong, fmtDate(s.updated)]; })); navigator.clipboard.writeText(rows.map(r => r.join("\t")).join("\n")).then(() => { t.textContent = "已複製"; }, () => { t.textContent = "未能複製"; }); },
     "parse": () => parseImport().catch(err => { S.imp = {rows:[], errors:["未能讀取檔案：" + (err && err.message || err)], warnings:[], topics:[], newCount:0, updCount:0}; render(); }),
     "do-import": () => doImport(),
+    "allow-add": () => allowAdd([{email:t.dataset.email, name:t.dataset.name}]).catch(e => alertMsg(e)),
+    "allow-all": () => { const okSet = new Set((S.allow||[]).map(a => a.email)); const btns = [...document.querySelectorAll('[data-act="allow-add"]')].map(b => ({email:b.dataset.email, name:b.dataset.name})).filter(w => !okSet.has(w.email)); allowAdd(btns).catch(e => alertMsg(e)); },
+    "allow-reject": () => S.db.doc("requests/" + t.dataset.email).delete().catch(e => alertMsg(e)),
+    "allow-del": () => { if (t.dataset.sure !== "1"){ t.dataset.sure = "1"; t.textContent = "再按一次確認"; return; } S.db.doc("allow/" + t.dataset.email).delete().catch(e => alertMsg(e)); },
+    "allow-paste": () => allowPaste(),
     "template": () => downloadTemplate(),
     "login": () => login(),
     "lang": () => { S.lang = t.dataset.lang; try { localStorage.setItem("mcbio:lang", S.lang); } catch(e){} if (S.progLoaded){ S.prog.profile = Object.assign({}, S.prog.profile, {lang:S.lang}); saveProg(); } render(); },
@@ -1388,8 +1465,10 @@ document.addEventListener("change", e => {
   else if (t.id === "outck"){ S.popt.out = t.checked; render(); }
   else if (t.id === "bf-topic" || t.id === "bf-src"){ S.bankFilter[t.id === "bf-topic" ? "topic" : "src"] = t.value; render(); }
 });
+function alertMsg(e){ S.allowMsg = "操作失敗：" + (e && (e.code || e.message) || e); render(); }
 let searchT = null;
 document.addEventListener("input", e => {
+  if (e.target.id === "allow-filter"){ clearTimeout(searchT); const v = e.target.value; searchT = setTimeout(() => { S.allowFilter = v; render(); const el = $("#allow-filter"); if (el){ el.focus(); el.setSelectionRange(v.length, v.length); } }, 300); }
   if (e.target.id === "bf-text"){ clearTimeout(searchT); const v = e.target.value; searchT = setTimeout(() => { S.bankFilter.text = v; render(); const el = $("#bf-text"); if (el){ el.focus(); el.setSelectionRange(v.length, v.length); } }, 300); }
 });
 document.addEventListener("submit", e => {
@@ -1425,8 +1504,8 @@ async function login(){
     render();
   }
 }
-function resetData(){ unsubs.forEach(u => { try { u(); } catch(e){} }); unsubs = []; if (studentsUnsub){ studentsUnsub(); studentsUnsub = null; }
-  Object.assign(S, {bank:[], byId:{}, topics:[], chunks:{}, bankLoaded:false, bankError:"", meta:{topics:[]}, prog:{profile:{}, q:{}, sessions:[]}, progLoaded:false, saveMode:"pending", quiz:null, results:null, students:[], studentsLoaded:false, selStudent:null, imp:null}); }
+function resetData(){ unsubs.forEach(u => { try { u(); } catch(e){} }); unsubs = []; if (studentsUnsub){ studentsUnsub(); studentsUnsub = null; } if (allowUnsubs){ allowUnsubs.forEach(u => u()); allowUnsubs = null; }
+  Object.assign(S, {bank:[], byId:{}, topics:[], chunks:{}, bankLoaded:false, bankError:"", meta:{topics:[]}, prog:{profile:{}, q:{}, sessions:[]}, progLoaded:false, saveMode:"pending", quiz:null, results:null, students:[], studentsLoaded:false, selStudent:null, imp:null, allow:[], requests:[], allowLoaded:false, allowErr:"", allowMsg:"", pendingEmail:""}); }
 async function boot(){
   if (CFG.siteName){ $("#siteName").textContent = CFG.siteName; document.title = CFG.siteName; }
   if (!firebaseReady()){ S.noDb = true; render(); return; }
@@ -1442,8 +1521,25 @@ async function boot(){
       S.authError = `請使用學校電郵（@${CFG.allowedDomain}）登入。你剛才用的是 ${email}。`;
       await firebase.auth().signOut(); return;
     }
-    S.authUser = u; S.uid = u.uid; S.authState = "in"; S.authError = "";
     S.teacher = (CFG.teachers || []).map(x => x.toLowerCase()).includes(email);
+    if (CFG.requireApproval && !S.teacher){
+      S.authUser = u; S.uid = u.uid; S.pendingEmail = email; S.authState = "loading"; render();
+      let started = false;
+      unsubs.push(S.db.doc("allow/" + email).onSnapshot(s => {
+        if (s.exists){
+          if (!started){ started = true; S.authState = "in"; S.authError = ""; render(); startData(u); }
+        } else if (started){
+          resetData(); S.authUser = null; S.uid = null; S.authState = "out";
+          S.authError = "你的帳戶已不在老師的學生名單內。如有疑問，請聯絡老師。";
+          firebase.auth().signOut();
+        } else {
+          S.authState = "pending"; render();
+          S.db.doc("requests/" + email).set({email, name:u.displayName || "", at:Date.now()}).catch(() => {});
+        }
+      }, err => { S.authState = "pending"; render(); }));
+      return;
+    }
+    S.authUser = u; S.uid = u.uid; S.authState = "in"; S.authError = "";
     render();
     startData(u);
   });
